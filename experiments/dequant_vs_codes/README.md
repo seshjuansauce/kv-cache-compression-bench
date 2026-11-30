@@ -2,7 +2,7 @@
 
 When a quantised KV cache saves memory but not energy, is the **dequantisation step** the reason? This experiment compares attention that rebuilds the cache in 16 bits before every decode step with attention computed directly on the quantised codes, the core idea of HACK (Zhang et al., 2025). Costs are measured on the GPU (latency and energy), not estimated from FLOPs.
 
-> **Status:** code ready, not yet run. Results will go [below](#results).
+> **Status:** full run complete (Kaggle T4, November 2026), in eager PyTorch and with `torch.compile`. Results are [below](#results); the files are in [`results/`](results) and [`results_compiled/`](results_compiled).
 
 ## Why
 
@@ -73,7 +73,51 @@ Use **Save Version > Save & Run All (Commit)** so it runs in the background, the
 
 ## Results
 
-Not run yet.
+Kaggle T4, real keys and values from Qwen2.5-1.5B-Instruct, 45 cells with 3 repeats each, run once in eager PyTorch and once with `torch.compile`. Energy is GPU energy from NVML per generated token, for attention through all 28 layers (median of 3 repeats; the median spread between repeats was about 3%).
+
+**4-bit, energy per generated token (mJ)**
+
+| Context | Batch | `fp16` eager | `dequant` eager | `codes` eager | `fp16` compiled | `dequant` compiled | `codes` compiled |
+|---|---|---|---|---|---|---|---|
+| 1,024 | 1 | 206 | 348 | 665 | 294 | 227 | 473 |
+| 1,024 | 4 | 63 | 144 | 197 | 56 | 73 | 140 |
+| 1,024 | 16 | 24 | 87 | 79 | 22 | 34 | 52 |
+| 4,096 | 1 | 272 | 556 | 886 | 243 | 643 | 1046 |
+| 4,096 | 4 | 112 | 371 | 310 | 108 | 156 | 232 |
+| 4,096 | 16 | 87 | 351 | 201 | 83 | 136 | 157 |
+| 16,384 | 1 | 820 | 1921 | 2085 | 798 | 1073 | 1802 |
+| 16,384 | 4 | 446 | 1489 | 1062 | 432 | 650 | 881 |
+| 16,384 | 16 | 359 | 1413 | 827 | 333 | 534 | 615 |
+
+The 2-bit results follow the same pattern and are in the CSV files.
+
+**Energy saved by computing on codes instead of dequantising (4-bit)**
+
+| Run, context | Batch 1 | Batch 4 | Batch 16 |
+|---|---|---|---|
+| eager, 1,024 | -91% | -37% | +10% |
+| eager, 4,096 | -59% | +17% | **+43%** |
+| eager, 16,384 | -9% | +29% | **+41%** |
+| compiled, 1,024 | -108% | -91% | -53% |
+| compiled, 4,096 | -63% | -48% | -16% |
+| compiled, 16,384 | -68% | -36% | -15% |
+
+Negative means `codes` used more energy than `dequant`.
+
+**Accuracy:** on the same codes, `codes` and `dequant` agree to within 0.05% (relative error), so every difference above is cost, not accuracy. Against the full-precision cache, the attention-output error was 9.9% at 4 bits and 52% at 2 bits (queries built from cached keys; task accuracy of the 4-bit cache was measured in `evict_vs_quantize`).
+
+![Energy per token relative to fp16, eager](results/energy_vs_fp16.png)
+
+![Energy per token relative to fp16, compiled](results_compiled/energy_vs_fp16.png)
+
+### Findings
+
+1. **A quantised cache never saved attention energy on the T4.** Taking the cheaper of the eager and compiled runs for every method and cell, 4-bit attention used 1.1-2.3 times the energy per token of the 16-bit cache when dequantising, and 1.9-3.7 times when computing on codes. The best quantised case only reached parity (0.99 times: 2-bit, 1,024 tokens, batch 1).
+2. **Computing on codes beats dequantising only when the cache is large.** In eager PyTorch, at batch 16 with 4,096 or 16,384 tokens, `codes` used 41-43% less energy than `dequant`. At batch 1 it used 9-91% more: it launches more, smaller operations, and at small sizes that fixed cost dominates.
+3. **Once dequantisation is fused, that advantage disappears.** `torch.compile` cut `dequant`'s energy by 1.5-2.7 times in 8 of 9 cells (the exception was 4,096 tokens at batch 1), and after that `codes` lost in every cell, using 15-108% more energy. The eager-mode gain came from removing unfused passes over the cache, not from avoiding dequantisation as such.
+4. **What is missing is a kernel, not an identity.** In both quantised methods, the uint8 codes are cast to a 16-bit copy before each matmul, so each step moves more bytes than the 16-bit cache it replaces. HACK's gains rely on custom kernels that read the compressed data directly inside attention. This run suggests that without such a kernel, neither rearranging the arithmetic nor fusing it turns memory saved into energy saved on a T4.
+
+These are measurements of attention alone, on one GPU, with uint8 (not bit-packed) codes; see the limitations below.
 
 ## Limitations
 

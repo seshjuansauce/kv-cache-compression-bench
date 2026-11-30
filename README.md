@@ -7,7 +7,7 @@ Small, measured experiments on compressing the KV cache of language models: what
 | Folder | Question | Status |
 |---|---|---|
 | [`experiments/evict_vs_quantize`](experiments/evict_vs_quantize) | At the same memory budget, is it better to drop KV-cache tokens (H2O-style eviction) or store them in fewer bits (quantisation)? Does the answer change by task? | **Complete.** At about the same memory, 4-bit quantisation kept accuracy near the full cache (93.6 against 94.1) while H2O-style eviction lost exact recall, and quantising needed 69% less energy per correct answer. [Report](report/Gupta_2026_KV_cache_evict_vs_quantise.pdf) |
-| [`experiments/dequant_vs_codes`](experiments/dequant_vs_codes) | Is dequantisation why a quantised cache saves memory but not energy? Compares rebuilding the cache in 16 bits before attention with computing attention on the quantised codes, the core idea of HACK (Zhang et al., 2025). | **Code ready**, not yet run |
+| [`experiments/dequant_vs_codes`](experiments/dequant_vs_codes) | Is dequantisation why a quantised cache saves memory but not energy? Compares rebuilding the cache in 16 bits before attention with computing attention on the quantised codes, the core idea of HACK (Zhang et al., 2025). | **Complete.** On a T4, a 4-bit cache never saved attention energy against 16 bits (1.1-3.7 times more per token). Computing on codes cut energy by 41-43% against dequantising at batch 16 in eager PyTorch, but lost everywhere once dequantisation was fused by `torch.compile`: without a kernel that reads compressed data directly, memory saved is not energy saved. |
 | `experiments/kivi_reproduction` | Reproduce KIVI's 2-bit KV-cache quantisation on a small open model | Planned |
 
 ## Headline result
